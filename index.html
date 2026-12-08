@@ -104,8 +104,8 @@ input[type=file]{display:none}
 <div class="wrap">
   <h1>NovelAI 메타데이터 완전 제거</h1>
   <p class="desc">
-    폴더나 개별 이미지를 선택하면 일반 PNG 메타데이터뿐 아니라
-    <b>NovelAI의 stealth alpha-channel 메타데이터</b>도 제거합니다.
+    폴더나 개별 이미지를 선택하면 일반 메타데이터뿐 아니라
+    PNG·WebP 알파 채널에 숨은 <b>NovelAI의 stealth 메타데이터</b>도 제거합니다.
     폴더는 구조를 유지해 ZIP으로, 개별 이미지는 드래그&드롭할 수 있으며 처리 후 자동저장할 수 있습니다.
   </p>
 
@@ -164,11 +164,16 @@ input[type=file]{display:none}
       RGB 색상은 유지하며 NAI stealth bitstream을 깨뜨립니다.
       실제 투명 PNG에서 알파값 254를 의도적으로 사용한 픽셀은 255로 바뀔 수 있으므로,
       이 도구는 주로 NovelAI 생성 이미지용으로 사용하세요.<br>
+      WebP도 알파 채널의 stealth를 제거합니다. 손실 WebP는 그림 부분을 다시 압축하지 않고,
+      무손실 WebP는 무손실로 다시 저장합니다. 브라우저가 무손실 WebP 저장을 지원하지 않으면 PNG로 저장합니다.
+      움직이는 WebP는 일반 메타데이터만 제거합니다.<br>
+      처리한 파일은 저장 전에 자동으로 다시 검사하며, 메타데이터가 남아 있으면 저장하지 않고 오류로 표시합니다.<br>
       <b>자동 처리 + 저장</b>이 켜져 있으면 이미지를 선택하거나 드롭하는 즉시 메타데이터를 제거하고 자동 다운로드합니다.<br>
       자동저장은 브라우저 다운로드 기능을 사용하므로, 처음 여러 장을 저장할 때
       <b>여러 파일 자동 다운로드 허용</b> 메시지가 뜨면 허용해야 합니다.<br>
       메타데이터 검사는 PNG의 tEXt/zTXt/iTXt/eXIf/tIME, JPEG의 EXIF/XMP/IPTC/Comment,
-      WebP의 EXIF/XMP와 PNG 알파 채널의 <b>stealth_pnginfo / stealth_pngcomp</b> 서명을 확인합니다.
+      WebP의 EXIF/XMP와 PNG·WebP의 알파 채널(<b>stealth_pnginfo / stealth_pngcomp</b>),
+      RGB(<b>stealth_rgbinfo / stealth_rgbcomp</b>) 서명을 확인합니다.
     </div>
   </div>
 </div>
@@ -286,7 +291,7 @@ function renderMetaRow(fileName, result){
     badges.push(badge("판별 불가", "dim"));
   }else{
     if(result.stealth){
-      badges.push(badge(`NovelAI stealth 있음 · ${result.stealth}`, "hot"));
+      badges.push(badge(`숨은 stealth 있음 · ${result.stealth}`, "hot"));
     }
     if(result.normal.length){
       badges.push(badge(`일반 메타 있음 · ${result.normal.join(", ")}`, "warn"));
@@ -348,11 +353,12 @@ async function inspectMetadata(file){
 
   if(ext==="png"){
     normal=inspectPngMetadata(bytes);
-    stealth=await detectPngStealth(file);
+    stealth=await detectStealth(file);
   }else if(ext==="jpg" || ext==="jpeg"){
     normal=inspectJpegMetadata(bytes);
   }else if(ext==="webp"){
     normal=inspectWebpMetadata(bytes);
+    stealth=await detectStealth(file);
   }
 
   return {normal:[...new Set(normal)],stealth,error:null};
@@ -439,43 +445,79 @@ function inspectWebpMetadata(bytes){
   return found;
 }
 
-async function detectPngStealth(file){
+async function detectStealth(file){
+  const {d,w,h}=await readPixels(file);
+  return readAlphaSignature(d,w,h) || readRgbSignature(d,w,h);
+}
+
+// 이미지를 캔버스에 그려 픽셀을 읽는다. (PNG / WebP 공용)
+async function readPixels(file){
   const objectUrl=URL.createObjectURL(file);
   try{
     const img=await loadImage(objectUrl);
     const w=img.naturalWidth || img.width;
     const h=img.naturalHeight || img.height;
-    if(!w || !h) return null;
-
-    const needBits="stealth_pngcomp".length*8;
-    if(w*h<needBits) return null;
+    if(!w || !h) throw new Error("이미지 크기 판독 실패");
 
     const canvas=document.createElement("canvas");
-    canvas.width=w; canvas.height=h;
+    canvas.width=w;
+    canvas.height=h;
     const ctx=canvas.getContext("2d",{alpha:true,willReadFrequently:true,colorSpace:"srgb"});
-    if(!ctx) return null;
+    if(!ctx) throw new Error("Canvas 생성 실패");
+
+    ctx.clearRect(0,0,w,h);
     ctx.drawImage(img,0,0);
-    const d=ctx.getImageData(0,0,w,h).data;
-
-    // 공식 NovelAI 리더와 동일하게 x -> y 순서로 alpha LSB를 읽는다.
-    const bits=[];
-    outer:
-    for(let x=0;x<w;x++){
-      for(let y=0;y<h;y++){
-        bits.push(d[(y*w+x)*4+3]&1);
-        if(bits.length>=needBits) break outer;
-      }
-    }
-
-    let sig="";
-    for(let i=0;i<bits.length;i+=8){
-      let v=0;
-      for(let j=0;j<8;j++) v=(v<<1)|bits[i+j];
-      sig+=String.fromCharCode(v);
-    }
-    return (sig==="stealth_pngcomp" || sig==="stealth_pnginfo") ? sig : null;
+    const imageData=ctx.getImageData(0,0,w,h);
+    return {canvas,ctx,imageData,d:imageData.data,w,h};
   }finally{
     URL.revokeObjectURL(objectUrl);
+  }
+}
+
+// 공식 NovelAI 리더와 동일하게 x -> y 순서로 LSB를 읽어 서명을 확인한다.
+function readSignature(d,w,h,channels,names){
+  const needBits=names[0].length*8;
+  if(w*h*channels.length<needBits) return null;
+
+  let sig="", v=0, n=0;
+  for(let x=0;x<w;x++){
+    for(let y=0;y<h;y++){
+      for(const c of channels){
+        v=(v<<1)|(d[(y*w+x)*4+c]&1);
+        n++;
+        if(n%8===0){ sig+=String.fromCharCode(v); v=0; }
+        if(n===needBits) return names.includes(sig) ? sig : null;
+      }
+    }
+  }
+  return null;
+}
+function readAlphaSignature(d,w,h){
+  return readSignature(d,w,h,[3],["stealth_pngcomp","stealth_pnginfo"]);
+}
+function readRgbSignature(d,w,h){
+  return readSignature(d,w,h,[0,1,2],["stealth_rgbcomp","stealth_rgbinfo"]);
+}
+
+// 픽셀에 숨은 데이터를 지운다.
+function scrubPixels(d,w,h){
+  const alphaSig=readAlphaSignature(d,w,h);
+  const rgbSig=readRgbSignature(d,w,h);
+
+  for(let i=0;i<d.length;i+=4){
+    const a=d[i+3];
+
+    // NovelAI 공식 writer는 0 bit => 254, 1 bit => 255 로 기록한다.
+    if(a===254) d[i+3]=255;
+    // 서명이 있는 투명 이미지는 나머지 알파값의 최하위 비트도 통일한다.
+    else if(alphaSig && a<254) d[i+3]=a<=1 ? 0 : (a|1);
+
+    // RGB 방식 서명이 있을 때만 색상 최하위 비트를 지운다. (최대 1/255 차이)
+    if(rgbSig){
+      d[i]&=254;
+      d[i+1]&=254;
+      d[i+2]&=254;
+    }
   }
 }
 
@@ -495,14 +537,14 @@ function applySelection(fileList, selMode){
       ? `📁 <b>${escapeHtml(root)}</b> · ${files.length}개`
       : "지원되는 이미지가 없습니다.";
     logEl.textContent = files.length
-      ? `선택됨: ${root}\nPNG: 일반 메타 + NovelAI stealth 제거\nJPG/WebP: 일반 메타 제거`
+      ? `선택됨: ${root}\nPNG/WebP: 일반 메타 + 숨은 stealth 제거\nJPG: 일반 메타 제거`
       : "준비됨.";
   }else{
     folderInfo.innerHTML = files.length
       ? `🖼 이미지 <b>${files.length}</b>개 선택됨`
       : "지원되는 이미지가 없습니다.";
     logEl.textContent = files.length
-      ? `이미지 ${files.length}개 선택\nPNG: 일반 메타 + NovelAI stealth 제거\nJPG/WebP: 일반 메타 제거`
+      ? `이미지 ${files.length}개 선택\nPNG/WebP: 일반 메타 + 숨은 stealth 제거\nJPG: 일반 메타 제거`
       : "준비됨.";
   }
 
@@ -626,6 +668,8 @@ runBtn.addEventListener("click", async ()=>{
 
     try{
       let output;
+      let outPath=path;
+      let note="";
       const ext=extOf(file.name);
 
       if(ext==="png"){
@@ -633,18 +677,30 @@ runBtn.addEventListener("click", async ()=>{
       }else{
         const bytes=new Uint8Array(await file.arrayBuffer());
         if(ext==="jpg" || ext==="jpeg") output=stripJpeg(bytes);
-        else if(ext==="webp") output=stripWebp(bytes);
+        else if(ext==="webp"){
+          const r=await cleanWebp(file,bytes);
+          output=r.data;
+          note=r.note;
+          if(r.ext==="png") outPath=path+".png";
+        }
+      }
+
+      // 저장 전에 결과물을 다시 검사한다.
+      const outExt=extOf(outPath);
+      const left=await inspectMetadata(new File([output],"check."+outExt,{type:mimeOf(outExt)}));
+      if(left.stealth || left.normal.length){
+        throw new Error(`재검사에서 메타데이터가 남아 저장하지 않음: ${[left.stealth,...left.normal].filter(Boolean).join(", ")}`);
       }
 
       entries.push({
-        name:path,
+        name:outPath,
         data:output,
         date:file.lastModified ? new Date(file.lastModified) : new Date()
       });
 
       done++;
       countDone.textContent=done;
-      log(`✓ ${path}`);
+      log(`✓ ${path} — 재검사 통과${note ? ` · ${note}` : ""}`);
     }catch(e){
       skip++;
       countSkip.textContent=skip;
@@ -735,57 +791,18 @@ runBtn.addEventListener("click", async ()=>{
    ========================================================= */
 
 async function cleanNovelAIPng(file){
-  const objectUrl=URL.createObjectURL(file);
+  const px=await readPixels(file);
+  scrubPixels(px.d,px.w,px.h);
+  px.ctx.putImageData(px.imageData,0,0);
+  return encodePng(px.canvas);
+}
 
-  try{
-    const img=await loadImage(objectUrl);
-    const w=img.naturalWidth || img.width;
-    const h=img.naturalHeight || img.height;
+async function encodePng(canvas){
+  const blob=await canvasToBlob(canvas,"image/png");
 
-    if(!w || !h) throw new Error("PNG 크기 판독 실패");
-
-    const canvas=document.createElement("canvas");
-    canvas.width=w;
-    canvas.height=h;
-
-    const ctx=canvas.getContext("2d",{
-      alpha:true,
-      willReadFrequently:true,
-      colorSpace:"srgb"
-    });
-
-    if(!ctx) throw new Error("Canvas 생성 실패");
-
-    ctx.clearRect(0,0,w,h);
-    ctx.drawImage(img,0,0);
-
-    const imageData=ctx.getImageData(0,0,w,h);
-    const d=imageData.data;
-
-    // NovelAI 공식 writer는 stealth 영역의 alpha를
-    // 0 bit => 254, 1 bit => 255 로 기록한다.
-    // 254만 255로 올리면 비트스트림이 사라진다.
-    let changed=0;
-    for(let i=3;i<d.length;i+=4){
-      if(d[i]===254){
-        d[i]=255;
-        changed++;
-      }
-    }
-
-    ctx.putImageData(imageData,0,0);
-
-    const blob=await canvasToBlob(canvas,"image/png");
-    const rewritten=new Uint8Array(await blob.arrayBuffer());
-
-    // canvas export 자체가 대개 metadata를 버리지만
-    // 혹시 모를 텍스트/EXIF 청크까지 다시 제거
-    const stripped=stripPngChunks(rewritten);
-
-    return stripped;
-  }finally{
-    URL.revokeObjectURL(objectUrl);
-  }
+  // canvas export 자체가 대개 metadata를 버리지만
+  // 혹시 모를 텍스트/EXIF 청크까지 다시 제거
+  return stripPngChunks(new Uint8Array(await blob.arrayBuffer()));
 }
 
 function loadImage(url){
@@ -797,12 +814,12 @@ function loadImage(url){
   });
 }
 
-function canvasToBlob(canvas,type){
+function canvasToBlob(canvas,type,quality){
   return new Promise((resolve,reject)=>{
     canvas.toBlob(blob=>{
       if(blob) resolve(blob);
-      else reject(new Error("PNG 재생성 실패"));
-    },type);
+      else reject(new Error("이미지 재생성 실패"));
+    },type,quality);
   });
 }
 
@@ -892,6 +909,97 @@ function stripJpeg(bytes){
 /* =========================
    WebP 일반 메타 제거
    ========================= */
+
+// WebP: 일반 메타 + 픽셀에 숨은 stealth 제거
+async function cleanWebp(file,bytes){
+  const stripped=stripWebp(bytes);
+  const ids=webpChunkIds(stripped);
+
+  if(ids.includes("ANMF")){
+    return {data:stripped,ext:"webp",note:"움직이는 WebP라 일반 메타만 제거"};
+  }
+
+  const lossless=ids.includes("VP8L");
+  // 손실 WebP인데 알파 채널이 없으면 숨길 자리가 없다.
+  if(!lossless && !ids.includes("ALPH")){
+    return {data:stripped,ext:"webp",note:""};
+  }
+
+  const px=await readPixels(file);
+  const {d,w,h}=px;
+  const found=readAlphaSignature(d,w,h) || readRgbSignature(d,w,h);
+
+  let opaque=true, has254=false;
+  for(let i=3;i<d.length;i+=4){
+    if(d[i]<254){ opaque=false; break; }
+    if(d[i]===254) has254=true;
+  }
+
+  // 서명이 없는 실제 투명 이미지와 알파가 전부 255인 무손실 이미지는 그대로 둔다.
+  if(!found && (!opaque || (lossless && !has254))){
+    return {data:stripped,ext:"webp",note:""};
+  }
+
+  scrubPixels(d,w,h);
+
+  if(!lossless){
+    // 그림(VP8)은 건드리지 않고 알파 청크만 버리거나 새로 쓴다.
+    return {data:replaceWebpAlpha(stripped,opaque ? null : d),ext:"webp",note:"알파 채널 정리"};
+  }
+
+  px.ctx.putImageData(px.imageData,0,0);
+  const blob=await canvasToBlob(px.canvas,"image/webp",1);
+  if(blob.type==="image/webp"){
+    const out=stripWebp(new Uint8Array(await blob.arrayBuffer()));
+    if(webpChunkIds(out).includes("VP8L")){
+      return {data:out,ext:"webp",note:"무손실로 다시 저장"};
+    }
+  }
+
+  // 무손실 WebP 저장을 지원하지 않는 브라우저
+  return {data:await encodePng(px.canvas),ext:"png",note:"이 브라우저는 무손실 WebP 저장 불가 → PNG로 저장"};
+}
+
+function webpChunkIds(bytes){
+  const ids=[];
+  for(let off=12;off+8<=bytes.length;){
+    const size=readU32LE(bytes,off+4);
+    ids.push(ascii(bytes,off,4));
+    off+=8+size+(size&1);
+  }
+  return ids;
+}
+
+// d가 null이면 알파 채널을 없애고, 있으면 그 알파값을 무압축 ALPH 청크로 쓴다.
+function replaceWebpAlpha(bytes,d){
+  const parts=[bytes.slice(0,12)];
+
+  for(let off=12;off+8<=bytes.length;){
+    const id=ascii(bytes,off,4);
+    const size=readU32LE(bytes,off+4);
+    const end=off+8+size+(size&1);
+    const chunk=bytes.slice(off,end);
+
+    if(id==="ALPH"){
+      if(d){
+        const n=1+d.length/4;
+        const alph=new Uint8Array(8+n+(n&1));
+        writeAscii(alph,0,"ALPH");
+        writeU32LE(alph,4,n);
+        for(let i=0;i<d.length/4;i++) alph[9+i]=d[i*4+3];
+        parts.push(alph);
+      }
+    }else{
+      if(id==="VP8X" && !d) chunk[8]&=~0x10; // alpha flag off
+      parts.push(chunk);
+    }
+    off=end;
+  }
+
+  const out=concat(parts);
+  writeU32LE(out,4,out.length-8);
+  return out;
+}
 
 function stripWebp(bytes){
   if(bytes.length<12 || ascii(bytes,0,4)!=="RIFF" || ascii(bytes,8,4)!=="WEBP"){
