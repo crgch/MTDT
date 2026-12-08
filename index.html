@@ -179,6 +179,8 @@ input[type=file]{display:none}
             <label><input type="radio" name="wmType" value="star"><span><canvas class="wmShape" data-shape="star"></canvas>별</span></label>
             <label><input type="radio" name="wmType" value="moon"><span><canvas class="wmShape" data-shape="moon"></canvas>달</span></label>
             <label><input type="radio" name="wmType" value="flower"><span><canvas class="wmShape" data-shape="flower"></canvas>꽃</span></label>
+            <label><input type="radio" name="wmType" value="clover"><span><canvas class="wmShape" data-shape="clover"></canvas>클로버</span></label>
+            <label><input type="radio" name="wmType" value="clover4"><span><canvas class="wmShape" data-shape="clover4"></canvas>네잎클로버</span></label>
             <label><input type="radio" name="wmType" value="image"><span>내 그림</span></label>
           </div>
         </div>
@@ -195,6 +197,17 @@ input[type=file]{display:none}
             <input id="wmImageFile" type="file" accept="image/png,image/jpeg,image/webp">
           </span>
           <span class="wmHint">나중에 확인하면 이 무늬가 나타나요. 글자보다 손상에 약해요.</span>
+        </div>
+        <div class="wmLine">
+          <span class="wmLabel">위치</span>
+          <div class="wmChoices" role="radiogroup" aria-label="워터마크 위치">
+            <label><input type="radio" name="wmPos" value="all" checked><span>전체 (추천)</span></label>
+            <label><input type="radio" name="wmPos" value="lt"><span>↖ 왼쪽 위</span></label>
+            <label><input type="radio" name="wmPos" value="rt"><span>↗ 오른쪽 위</span></label>
+            <label><input type="radio" name="wmPos" value="lb"><span>↙ 왼쪽 아래</span></label>
+            <label><input type="radio" name="wmPos" value="rb"><span>↘ 오른쪽 아래</span></label>
+          </div>
+          <span class="wmHint" id="wmPosHint"></span>
         </div>
         <div class="wmLine">
           <label class="wmLabel" for="wmKey">비밀번호</label>
@@ -258,7 +271,7 @@ input[type=file]{display:none}
       <b>자동 처리 + 저장</b>이 켜져 있으면 이미지를 선택하거나 드롭하는 즉시 메타데이터를 제거하고 자동 다운로드합니다.<br>
       자동저장은 브라우저 다운로드 기능을 사용하므로, 처음 여러 장을 저장할 때
       <b>여러 파일 자동 다운로드 허용</b> 메시지가 뜨면 허용해야 합니다.<br>
-      <b>보이지 않는 워터마크</b>는 밝기를 아주 조금씩 바꿔 그림 전체에 숨깁니다. 압축·크기 변경·일부 자르기·좌우반전·캡처 후에도
+      <b>보이지 않는 워터마크</b>는 밝기를 아주 조금씩 바꿔 그림 전체 또는 고른 위치에 숨깁니다. 압축·크기 변경·일부 자르기·좌우반전·캡처 후에도
       확인할 수 있게 만들었지만, 회전하거나 AI로 다시 그리거나 아주 작게 줄이면 사라질 수 있습니다.
       워터마크를 넣을 때 JPG와 손실 WebP는 품질 95로 다시 저장됩니다.<br>
       메타데이터 검사는 PNG의 tEXt/zTXt/iTXt/eXIf/tIME, JPEG의 EXIF/XMP/IPTC/Comment,
@@ -311,8 +324,10 @@ const AUTO_INDEX_KEY = "naiMetadataCleanerAutoIndex";
    ========================================================= */
 const WM_TILE=256, WM_CELL=4, WM_CELLS=64, WM_LONG=1216;
 const WM_FLAG=64, WM_BITS=1024, WM_TEXT_BYTES=29;
-const WM_STRENGTH={low:0.8,mid:1.1,high:1.6};
+const WM_STRENGTH={low:0.8,mid:1.1,high:1.9};
 const WM_MIN_SCORE=8.5;        // 이 값 이상이면 우연으로 보기 어렵다
+// 위치별 영역 [x, y] : 이미지의 1/4(가로 절반 x 세로 절반)
+const WM_CORNER={lt:[0,0],rt:[.5,0],lb:[0,.5],rb:[.5,.5]};
 const wmLayoutCache=new Map();
 
 function wmRandom(key){
@@ -400,7 +415,8 @@ function wmBox(src,w,h,r){
   return out;
 }
 
-function wmEmbed(d,w,h,mark,key,strength){
+// pos: "all"(전체) 또는 WM_CORNER의 이름
+function wmEmbed(d,w,h,mark,key,strength,pos="all"){
   const layout=wmLayout(key), tex=wmTexture(wmCells(mark,layout));
   const L=wmLuma(d), mean=wmBox(L,w,h,4);
   const dev=new Float32Array(w*h);
@@ -408,10 +424,14 @@ function wmEmbed(d,w,h,mark,key,strength){
   const act=wmBox(dev,w,h,4);
   const s=WM_LONG/Math.max(w,h), T=WM_TILE, m=T-1;
 
-  for(let y=0;y<h;y++){
+  const c=WM_CORNER[pos];
+  const x0=c ? Math.round(c[0]*w) : 0, x1=c ? Math.round((c[0]+.5)*w) : w;
+  const y0=c ? Math.round(c[1]*h) : 0, y1=c ? Math.round((c[1]+.5)*h) : h;
+
+  for(let y=y0;y<y1;y++){
     const v=(y+.5)*s-.5, v0=Math.floor(v), fv=v-v0;
     const r0=(v0&m)*T, r1=((v0+1)&m)*T;
-    for(let x=0;x<w;x++){
+    for(let x=x0;x<x1;x++){
       const i=y*w+x, j=i*4;
       if(!d[j+3]) continue;
       const u=(x+.5)*s-.5, u0=Math.floor(u), fu=u-u0, a=u0&m, b=(u0+1)&m;
@@ -423,6 +443,8 @@ function wmEmbed(d,w,h,mark,key,strength){
   }
 }
 
+const wmCos=Float64Array.from({length:WM_TILE/2},(_,k)=>Math.cos(2*Math.PI*k/WM_TILE));
+const wmSin=Float64Array.from({length:WM_TILE/2},(_,k)=>Math.sin(2*Math.PI*k/WM_TILE));
 function wmFft(re,im,off,step,n,inv){
   for(let i=1,j=0;i<n;i++){
     let bit=n>>1;
@@ -433,9 +455,9 @@ function wmFft(re,im,off,step,n,inv){
     }
   }
   for(let len=2;len<=n;len<<=1){
-    const half=len>>1, ang=(inv?2:-2)*Math.PI/len;
+    const half=len>>1, jump=WM_TILE/len;
     for(let k=0;k<half;k++){
-      const wr=Math.cos(ang*k), wi=Math.sin(ang*k);
+      const wr=wmCos[k*jump], wi=inv ? wmSin[k*jump] : -wmSin[k*jump];
       for(let i=k;i<n;i+=len){
         const p=off+i*step,q=off+(i+half)*step;
         const xr=re[q]*wr-im[q]*wi, xi=re[q]*wi+im[q]*wr;
@@ -444,10 +466,16 @@ function wmFft(re,im,off,step,n,inv){
     }
   }
 }
+function wmTurn(a){
+  const T=WM_TILE;
+  for(let y=0;y<T;y++) for(let x=y+1;x<T;x++){ const p=y*T+x,q=x*T+y,t=a[p]; a[p]=a[q]; a[q]=t; }
+}
 function wmFft2(re,im,inv){
   const T=WM_TILE;
   for(let y=0;y<T;y++) wmFft(re,im,y*T,1,T,inv);
-  for(let x=0;x<T;x++) wmFft(re,im,x,T,T,inv);
+  wmTurn(re); wmTurn(im);      // 세로 방향은 뒤집어서 계산하는 편이 훨씬 빠르다
+  for(let y=0;y<T;y++) wmFft(re,im,y*T,1,T,inv);
+  wmTurn(re); wmTurn(im);
 }
 
 function wmHalf(src){
@@ -460,12 +488,14 @@ function wmHalf(src){
 }
 
 // scale(실제px / 기준px)로 되돌린 뒤 그림 성분을 빼고 256x256으로 겹쳐 더한다.
-function wmFold(src,scale,limit){
+// corner를 주면 그 1/4 영역만 본다.
+function wmFold(src,scale,limit,corner){
   while(scale>=1.7 && src.half){ src=src.half; scale/=2; }
-  const W=Math.min(limit,Math.floor(src.w/scale)), H=Math.min(limit,Math.floor(src.h/scale));
+  const part=corner ? .5 : 1, fw=src.w/scale, fh=src.h/scale;
+  const W=Math.min(limit,Math.floor(fw*part)), H=Math.min(limit,Math.floor(fh*part));
   if(W<64 || H<64) return null;
   // 일부만 볼 때는 가운데를 본다.
-  const ox=Math.floor((src.w/scale-W)/2), oy=Math.floor((src.h/scale-H)/2);
+  const ox=Math.floor(corner ? corner[0]*fw : (fw-W)/2), oy=Math.floor(corner ? corner[1]*fh : (fh-H)/2);
   const g=new Float32Array(W*H);
   for(let y=0;y<H;y++){
     const v=Math.max(0,Math.min(src.h-1.001,(y+oy+.5)*scale-.5)), v0=v|0, fv=v-v0, r=v0*src.w;
@@ -584,25 +614,29 @@ async function wmDetect(d,w,h,key,deep,onProgress){
   const layout=wmLayout(key), src={L:wmLuma(d),w,h};
   for(let s=src;s.w>=256 && s.h>=256;s=s.half) s.half=wmHalf(s);
   let best={score:-1};
-  const test=(scale,limit)=>{
-    const tile=wmFold(src,scale,limit);
+  const test=(scale,limit,corner)=>{
+    const tile=wmFold(src,scale,limit,corner);
     if(!tile) return -1;
     const hit=wmMatch(tile,layout);
-    if(hit.score>best.score) best={...hit,scale,tile};
+    if(hit.score>best.score) best={...hit,scale,tile,corner};
     return hit.score;
   };
+  const corners=scale=>{ for(const c of Object.values(WM_CORNER)) test(scale,4096,c); };
   const finish=refine=>{
     if(best.score<WM_MIN_SCORE) return {found:false,score:best.score};
+    // 한쪽 구석에만 넣은 워터마크라면 그 부분만 볼 때 더 또렷하다.
+    if(!best.corner) corners(best.scale);
     // 배율을 추측한 경우 가장 잘 맞는 값까지 미세 조정
     if(refine) for(const step of [0.002,0.001,0.0005,0.00025]){
       const s=best.scale;
-      test(s*(1-step),4096);
-      test(s*(1+step),4096);
+      test(s*(1-step),4096,best.corner);
+      test(s*(1+step),4096,best.corner);
     }
     return {found:true,score:best.score,scale:best.scale,flip:best.flip,mark:wmRead(best.tile,best,layout)};
   };
 
   test(Math.max(w,h)/WM_LONG,4096);
+  if(best.score<WM_MIN_SCORE) corners(Math.max(w,h)/WM_LONG);
   if(best.score>=WM_MIN_SCORE || !deep) return finish();
 
   // 크기 그대로 잘라낸 경우: 자주 쓰는 원본 크기부터
@@ -614,7 +648,7 @@ async function wmDetect(d,w,h,key,deep,onProgress){
   const STEP=1.005, top=[]; let i=0;
   const total=Math.ceil(Math.log(2.8/0.35)/Math.log(STEP));
   for(let s=0.35;s<2.8;s*=STEP,i++){
-    const score=test(s,768);
+    const score=test(s,1000);
     top.push({s,score});
     if(i%6===0){ onProgress?.(i/total); await new Promise(r=>setTimeout(r,0)); }
     if(score>=WM_MIN_SCORE+3) break;
@@ -650,6 +684,15 @@ function wmShape(type){
       on=r<14.5 && Math.hypot(x-7,y-3)>11.5;
     }else if(type==="flower"){
       on=r>3.2 && r<6+9*Math.abs(Math.cos(2.5*Math.atan2(x,y)));
+    }else if(type==="clover" || type==="clover4"){
+      // 하트 모양 잎(동그라미 둘 + 뾰족한 끝)을 가운데로 모으고 줄기를 붙인다.
+      const four=type==="clover4", cy=y-(four ? 2.5 : 1.5), size=four ? 5.6 : 6.4, gap=four ? 1.6 : .6;
+      for(const deg of four ? [45,135,225,315] : [0,120,240]){
+        const t=deg*Math.PI/180, v=x*Math.sin(t)+cy*Math.cos(t), u=x*Math.cos(t)-cy*Math.sin(t);
+        const a=Math.abs(u)/size, b=(v-gap)/size-1;
+        if(Math.hypot(a-.56,b-.45)<.58 || (b>-1 && b<.45 && a<(b+1)*.8)) on=true;
+      }
+      if(cy<=0 && Math.abs(x-cy*cy/50)<1.1) on=true;
     }
     bits[j*32+i]=on?1:0;
   }
@@ -695,12 +738,13 @@ function wmDrawBits(canvas,bits){
 }
 
 const wmType=()=>document.querySelector('input[name="wmType"]:checked').value;
+const wmPos=()=>document.querySelector('input[name="wmPos"]:checked').value;
 const wmClean=s=>s.normalize("NFC").trim();
 
 // 지금 화면의 설정. 빠진 게 있으면 error에 이유를 담는다.
 function wmSettings(){
   const type=wmType(), key=wmClean(wmEl("Key").value), text=wmClean(wmEl("Text").value);
-  const out={on:wmEl("On").checked,key,strength:WM_STRENGTH[wmEl("Strength").value],error:""};
+  const out={on:wmEl("On").checked,key,pos:wmPos(),strength:WM_STRENGTH[wmEl("Strength").value],error:""};
   if(type==="text"){
     out.mark={type:"text",text};
     const n=enc.encode(text).length;
@@ -720,6 +764,9 @@ function wmRefresh(){
   wmEl("TextRow").style.display=type==="text" ? "flex" : "none";
   wmEl("ImageRow").style.display=type==="text" ? "none" : "flex";
   wmEl("ImagePick").style.display=type==="image" ? "" : "none";
+  wmEl("PosHint").textContent=s.pos==="all"
+    ? "그림 전체에 숨겨요. 일부가 잘려도 남아서 가장 튼튼해요."
+    : "고른 쪽 1/4에만 숨겨요. 그 부분이 잘리면 사라지고, 압축에도 더 약하니 강도는 \"강하게\"를 추천해요.";
   wmEl("Count").textContent=`${n}/${WM_TEXT_BYTES}`;
   wmEl("Count").style.color=n>WM_TEXT_BYTES ? "#ff9ebb" : "";
   wmDrawBits(wmEl("Preview"),s.mark.bits || new Uint8Array(WM_BITS));
@@ -727,7 +774,7 @@ function wmRefresh(){
   wmEl("State").style.color=s.on ? (s.error ? "#f4cf7a" : "#8fe4bd") : "";
   try{
     localStorage.setItem(WM_STORE,JSON.stringify({
-      on:s.on,type,text:wmEl("Text").value,key:wmEl("Key").value,
+      on:s.on,type,pos:s.pos,text:wmEl("Text").value,key:wmEl("Key").value,
       strength:wmEl("Strength").value,bits:wmImageBits ? wmImageBits.join("") : ""
     }));
   }catch(_){}
@@ -741,8 +788,9 @@ try{
     wmEl("Key").value=v.key||"";
     if(WM_STRENGTH[v.strength]) wmEl("Strength").value=v.strength;
     if(/^[01]{1024}$/.test(v.bits||"")) wmImageBits=Uint8Array.from(v.bits,Number);
-    const radio=[...document.querySelectorAll('input[name="wmType"]')].find(r=>r.value===v.type);
-    if(radio) radio.checked=true;
+    for(const r of document.querySelectorAll('input[name="wmType"],input[name="wmPos"]')){
+      if(r.value===(r.name==="wmType" ? v.type : v.pos)) r.checked=true;
+    }
   }
 }catch(_){}
 
@@ -815,7 +863,7 @@ async function addWatermark(bytes,ext,s){
     return {data:bytes,ext,note:"이미 같은 비밀번호의 워터마크가 있어 그대로 둠"};
   }
 
-  wmEmbed(px.d,px.w,px.h,s.mark,s.key,s.strength);
+  wmEmbed(px.d,px.w,px.h,s.mark,s.key,s.strength,s.pos);
   px.ctx.putImageData(px.imageData,0,0);
 
   let data=null, outExt=ext;
@@ -1337,1229 +1385,6 @@ runBtn.addEventListener("click", async ()=>{
         output=r.data;
         note=[note,r.note].filter(Boolean).join(" · ");
         if(r.ext!==before) outPath+="."+r.ext;
-      }
-
-      // 저장 전에 결과물을 다시 검사한다.
-      const outExt=extOf(outPath);
-      const left=await inspectMetadata(new File([output],"check."+outExt,{type:mimeOf(outExt)}));
-      if(left.stealth || left.normal.length){
-        throw new Error(`재검사에서 메타데이터가 남아 저장하지 않음: ${[left.stealth,...left.normal].filter(Boolean).join(", ")}`);
-      }
-
-      entries.push({
-        name:outPath,
-        data:output,
-        date:file.lastModified ? new Date(file.lastModified) : new Date()
-      });
-
-      done++;
-      countDone.textContent=done;
-      log(`✓ ${path} — 재검사 통과${note ? ` · ${note}` : ""}`);
-    }catch(e){
-      skip++;
-      countSkip.textContent=skip;
-      log(`✗ ${path} — ${e?.message || e}`);
-    }
-
-    await new Promise(r=>setTimeout(r,0));
-  }
-
-  if(!entries.length){
-    status.textContent="처리 완료 파일 없음";
-    folderInput.disabled=false;
-    fileInput.disabled=false;
-    runBtn.disabled=false;
-    inspectBtn.disabled=false;
-    resetBtn.disabled=false;
-    isProcessing=false;
-    return;
-  }
-
-  try{
-    if(mode==="files"){
-      status.textContent=autoSave.checked ? "자동저장 중…" : "다운로드 준비 중…";
-      await sleep(20);
-
-      let autoSaved = 0;
-      for(const e of entries){
-        const originalName=e.name.split("/").pop();
-        const ext=extOf(originalName);
-        const saveName=autoSave.checked ? takeAutoName(ext) : originalName;
-        const a=addDownload(saveName, new Blob([e.data],{type:mimeOf(ext)}));
-
-        if(autoSave.checked){
-          triggerDownload(a);
-          autoSaved++;
-          // 여러 파일 자동 다운로드가 브라우저에 의해 누락되지 않도록 약간의 간격을 둡니다.
-          await sleep(120);
-        }
-      }
-
-      bar.style.width="100%";
-      status.textContent=`완료 · ${done}개 처리 / ${skip}개 오류`;
-      if(autoSave.checked){
-        log(`자동저장 요청 완료: ${autoSaved}개 · img 번호는 다음 실행에도 이어집니다.`);
-        log("※ 브라우저가 '여러 파일 자동 다운로드' 권한을 물으면 허용해 주세요.");
-      }else{
-        log(entries.length===1 ? "다운로드 준비 완료" : `${entries.length}개 다운로드 링크 생성`);
-      }
-    }else{
-      status.textContent="ZIP 생성 중…";
-      bar.style.width="84%";
-      await new Promise(r=>setTimeout(r,20));
-
-      const blob=buildZip(entries,p=>{
-        bar.style.width=`${84+Math.round(p*16)}%`;
-      });
-
-      const root=files[0]?.webkitRelativePath?.split("/")[0] || "images";
-      const zipName=`${root}_NAI_metadata_removed.zip`;
-
-      const zipLink=addDownload(zipName, blob);
-      if(autoSave.checked){
-        triggerDownload(zipLink);
-        log(`ZIP 자동저장 요청 완료: ${zipName}`);
-      }else{
-        log(`ZIP 생성 완료: ${zipName}`);
-      }
-
-      bar.style.width="100%";
-      status.textContent=`완료 · ${done}개 처리 / ${skip}개 오류`;
-    }
-  }catch(e){
-    status.textContent = mode==="files" ? "다운로드 생성 실패" : "ZIP 생성 실패";
-    log(`오류 — ${e?.message || e}`);
-  }
-
-  folderInput.disabled=false;
-  fileInput.disabled=false;
-  runBtn.disabled=false;
-  inspectBtn.disabled=false;
-  resetBtn.disabled=false;
-  isProcessing=false;
-  // 처리 후 결과가 실제로 깨끗해졌는지는 저장된 파일을 다시 넣으면 즉시 재검사할 수 있습니다.
-});
-
-/* =========================================================
-   PNG: NovelAI stealth alpha metadata + 일반 PNG metadata 제거
-   ========================================================= */
-
-async function cleanNovelAIPng(file){
-  const px=await readPixels(file);
-  scrubPixels(px.d,px.w,px.h);
-  px.ctx.putImageData(px.imageData,0,0);
-  return encodePng(px.canvas);
-}
-
-async function encodePng(canvas){
-  const blob=await canvasToBlob(canvas,"image/png");
-
-  // canvas export 자체가 대개 metadata를 버리지만
-  // 혹시 모를 텍스트/EXIF 청크까지 다시 제거
-  return stripPngChunks(new Uint8Array(await blob.arrayBuffer()));
-}
-
-function loadImage(url){
-  return new Promise((resolve,reject)=>{
-    const img=new Image();
-    img.onload=()=>resolve(img);
-    img.onerror=()=>reject(new Error("이미지 디코딩 실패"));
-    img.src=url;
-  });
-}
-
-function canvasToBlob(canvas,type,quality){
-  return new Promise((resolve,reject)=>{
-    canvas.toBlob(blob=>{
-      if(blob) resolve(blob);
-      else reject(new Error("이미지 재생성 실패"));
-    },type,quality);
-  });
-}
-
-function stripPngChunks(bytes){
-  const sig=[137,80,78,71,13,10,26,10];
-  if(bytes.length<8 || !sig.every((v,i)=>bytes[i]===v)){
-    throw new Error("올바른 PNG가 아님");
-  }
-
-  const remove=new Set([
-    "tEXt","zTXt","iTXt","eXIf","tIME"
-  ]);
-
-  const parts=[bytes.slice(0,8)];
-  let off=8;
-
-  while(off+12<=bytes.length){
-    const len=readU32BE(bytes,off);
-    const end=off+12+len;
-    if(end>bytes.length) throw new Error("손상된 PNG");
-
-    const type=ascii(bytes,off+4,4);
-    if(!remove.has(type)) parts.push(bytes.slice(off,end));
-
-    off=end;
-    if(type==="IEND") break;
-  }
-
-  return concat(parts);
-}
-
-/* =========================
-   JPEG 일반 메타 제거
-   ========================= */
-
-function stripJpeg(bytes){
-  if(bytes.length<4 || bytes[0]!==0xFF || bytes[1]!==0xD8){
-    throw new Error("올바른 JPEG가 아님");
-  }
-
-  const parts=[bytes.slice(0,2)];
-  let off=2;
-
-  while(off<bytes.length){
-    if(bytes[off]!==0xFF){
-      parts.push(bytes.slice(off));
-      break;
-    }
-
-    let markerStart=off;
-    while(off<bytes.length && bytes[off]===0xFF) off++;
-    if(off>=bytes.length) break;
-
-    const marker=bytes[off++];
-
-    if(marker===0xD9){
-      parts.push(bytes.slice(markerStart,off));
-      break;
-    }
-
-    if(marker===0xDA){
-      parts.push(bytes.slice(markerStart));
-      break;
-    }
-
-    if((marker>=0xD0 && marker<=0xD7) || marker===0x01){
-      parts.push(bytes.slice(markerStart,off));
-      continue;
-    }
-
-    if(off+2>bytes.length) throw new Error("손상된 JPEG");
-
-    const segLen=readU16BE(bytes,off);
-    const segEnd=off+segLen;
-    if(segLen<2 || segEnd>bytes.length) throw new Error("손상된 JPEG 길이");
-
-    // EXIF/XMP APP1, IPTC APP13, Comment
-    const remove=marker===0xE1 || marker===0xED || marker===0xFE;
-
-    if(!remove) parts.push(bytes.slice(markerStart,segEnd));
-    off=segEnd;
-  }
-
-  return concat(parts);
-}
-
-/* =========================
-   WebP 일반 메타 제거
-   ========================= */
-
-// WebP: 일반 메타 + 픽셀에 숨은 stealth 제거
-async function cleanWebp(file,bytes){
-  const stripped=stripWebp(bytes);
-  const ids=webpChunkIds(stripped);
-
-  if(ids.includes("ANMF")){
-    return {data:stripped,ext:"webp",note:"움직이는 WebP라 일반 메타만 제거"};
-  }
-
-  const lossless=ids.includes("VP8L");
-  // 손실 WebP인데 알파 채널이 없으면 숨길 자리가 없다.
-  if(!lossless && !ids.includes("ALPH")){
-    return {data:stripped,ext:"webp",note:""};
-  }
-
-  const px=await readPixels(file);
-  const {d,w,h}=px;
-  const found=readAlphaSignature(d,w,h) || readRgbSignature(d,w,h);
-
-  let opaque=true, has254=false;
-  for(let i=3;i<d.length;i+=4){
-    if(d[i]<254){ opaque=false; break; }
-    if(d[i]===254) has254=true;
-  }
-
-  // 서명이 없는 실제 투명 이미지와 알파가 전부 255인 무손실 이미지는 그대로 둔다.
-  if(!found && (!opaque || (lossless && !has254))){
-    return {data:stripped,ext:"webp",note:""};
-  }
-
-  scrubPixels(d,w,h);
-
-  if(!lossless){
-    // 그림(VP8)은 건드리지 않고 알파 청크만 버리거나 새로 쓴다.
-    return {data:replaceWebpAlpha(stripped,opaque ? null : d),ext:"webp",note:"알파 채널 정리"};
-  }
-
-  px.ctx.putImageData(px.imageData,0,0);
-  const blob=await canvasToBlob(px.canvas,"image/webp",1);
-  if(blob.type==="image/webp"){
-    const out=stripWebp(new Uint8Array(await blob.arrayBuffer()));
-    if(webpChunkIds(out).includes("VP8L")){
-      return {data:out,ext:"webp",note:"무손실로 다시 저장"};
-    }
-  }
-
-  // 무손실 WebP 저장을 지원하지 않는 브라우저
-  return {data:await encodePng(px.canvas),ext:"png",note:"이 브라우저는 무손실 WebP 저장 불가 → PNG로 저장"};
-}
-
-function webpChunkIds(bytes){
-  const ids=[];
-  for(let off=12;off+8<=bytes.length;){
-    const size=readU32LE(bytes,off+4);
-    ids.push(ascii(bytes,off,4));
-    off+=8+size+(size&1);
-  }
-  return ids;
-}
-
-// d가 null이면 알파 채널을 없애고, 있으면 그 알파값을 무압축 ALPH 청크로 쓴다.
-function replaceWebpAlpha(bytes,d){
-  const parts=[bytes.slice(0,12)];
-
-  for(let off=12;off+8<=bytes.length;){
-    const id=ascii(bytes,off,4);
-    const size=readU32LE(bytes,off+4);
-    const end=off+8+size+(size&1);
-    const chunk=bytes.slice(off,end);
-
-    if(id==="ALPH"){
-      if(d){
-        const n=1+d.length/4;
-        const alph=new Uint8Array(8+n+(n&1));
-        writeAscii(alph,0,"ALPH");
-        writeU32LE(alph,4,n);
-        for(let i=0;i<d.length/4;i++) alph[9+i]=d[i*4+3];
-        parts.push(alph);
-      }
-    }else{
-      if(id==="VP8X" && !d) chunk[8]&=~0x10; // alpha flag off
-      parts.push(chunk);
-    }
-    off=end;
-  }
-
-  const out=concat(parts);
-  writeU32LE(out,4,out.length-8);
-  return out;
-}
-
-function stripWebp(bytes){
-  if(bytes.length<12 || ascii(bytes,0,4)!=="RIFF" || ascii(bytes,8,4)!=="WEBP"){
-    throw new Error("올바른 WebP가 아님");
-  }
-
-  const chunks=[];
-  let off=12;
-
-  while(off+8<=bytes.length){
-    const id=ascii(bytes,off,4);
-    const size=readU32LE(bytes,off+4);
-    const padded=size+(size&1);
-    const end=off+8+padded;
-
-    if(end>bytes.length) throw new Error("손상된 WebP");
-
-    if(id!=="EXIF" && id!=="XMP "){
-      let chunk=bytes.slice(off,end);
-
-      if(id==="VP8X" && size>=10){
-        chunk=chunk.slice();
-        // EXIF / XMP flags off
-        chunk[8]=chunk[8] & ~0x0C;
-      }
-
-      chunks.push(chunk);
-    }
-
-    off=end;
-  }
-
-  const body=concat(chunks);
-  const out=new Uint8Array(12+body.length);
-
-  writeAscii(out,0,"RIFF");
-  writeU32LE(out,4,4+body.length);
-  writeAscii(out,8,"WEBP");
-  out.set(body,12);
-
-  return out;
-}
-
-/* =========================
-   ZIP STORE
-   ========================= */
-
-let crcTable=null;
-
-function getCrcTable(){
-  if(crcTable) return crcTable;
-
-  crcTable=new Uint32Array(256);
-  for(let n=0;n<256;n++){
-    let c=n;
-    for(let k=0;k<8;k++){
-      c=(c&1) ? (0xEDB88320^(c>>>1)) : (c>>>1);
-    }
-    crcTable[n]=c>>>0;
-  }
-  return crcTable;
-}
-
-function crc32(data){
-  const table=getCrcTable();
-  let c=0xFFFFFFFF;
-  for(let i=0;i<data.length;i++){
-    c=table[(c^data[i])&0xFF]^(c>>>8);
-  }
-  return (c^0xFFFFFFFF)>>>0;
-}
-
-function dosDateTime(date){
-  let y=date.getFullYear();
-  if(y<1980) y=1980;
-
-  const time=
-    ((date.getHours()&31)<<11) |
-    ((date.getMinutes()&63)<<5) |
-    (Math.floor(date.getSeconds()/2)&31);
-
-  const d=
-    (((y-1980)&127)<<9) |
-    (((date.getMonth()+1)&15)<<5) |
-    (date.getDate()&31);
-
-  return {time,date:d};
-}
-
-function buildZip(entries,onProgress){
-  if(entries.length>65535) throw new Error("ZIP64 미지원: 파일 수 초과");
-
-  const localParts=[];
-  const centralParts=[];
-  let offset=0;
-
-  for(let i=0;i<entries.length;i++){
-    const e=entries[i];
-    const nameBytes=enc.encode(e.name.replace(/\\/g,"/"));
-    const data=e.data;
-    const crc=crc32(data);
-    const dt=dosDateTime(e.date || new Date());
-
-    if(data.length>0xFFFFFFFF) throw new Error("ZIP64 미지원");
-
-    const local=new Uint8Array(30+nameBytes.length);
-    const lv=new DataView(local.buffer);
-
-    lv.setUint32(0,0x04034b50,true);
-    lv.setUint16(4,20,true);
-    lv.setUint16(6,0x0800,true);
-    lv.setUint16(8,0,true);
-    lv.setUint16(10,dt.time,true);
-    lv.setUint16(12,dt.date,true);
-    lv.setUint32(14,crc,true);
-    lv.setUint32(18,data.length,true);
-    lv.setUint32(22,data.length,true);
-    lv.setUint16(26,nameBytes.length,true);
-    lv.setUint16(28,0,true);
-    local.set(nameBytes,30);
-
-    localParts.push(local,data);
-
-    const central=new Uint8Array(46+nameBytes.length);
-    const cv=new DataView(central.buffer);
-
-    cv.setUint32(0,0x02014b50,true);
-    cv.setUint16(4,20,true);
-    cv.setUint16(6,20,true);
-    cv.setUint16(8,0x0800,true);
-    cv.setUint16(10,0,true);
-    cv.setUint16(12,dt.time,true);
-    cv.setUint16(14,dt.date,true);
-    cv.setUint32(16,crc,true);
-    cv.setUint32(20,data.length,true);
-    cv.setUint32(24,data.length,true);
-    cv.setUint16(28,nameBytes.length,true);
-    cv.setUint16(30,0,true);
-    cv.setUint16(32,0,true);
-    cv.setUint16(34,0,true);
-    cv.setUint16(36,0,true);
-    cv.setUint32(38,0,true);
-    cv.setUint32(42,offset,true);
-    central.set(nameBytes,46);
-
-    centralParts.push(central);
-    offset+=local.length+data.length;
-
-    if(onProgress) onProgress((i+1)/entries.length*.7);
-  }
-
-  const centralOffset=offset;
-  const centralSize=centralParts.reduce((s,p)=>s+p.length,0);
-
-  if(centralOffset+centralSize>0xFFFFFFFF){
-    throw new Error("ZIP64 미지원: 4GB 초과");
-  }
-
-  const eocd=new Uint8Array(22);
-  const ev=new DataView(eocd.buffer);
-
-  ev.setUint32(0,0x06054b50,true);
-  ev.setUint16(4,0,true);
-  ev.setUint16(6,0,true);
-  ev.setUint16(8,entries.length,true);
-  ev.setUint16(10,entries.length,true);
-  ev.setUint32(12,centralSize,true);
-  ev.setUint32(16,centralOffset,true);
-  ev.setUint16(20,0,true);
-
-  if(onProgress) onProgress(1);
-
-  return new Blob([...localParts,...centralParts,eocd],{
-    type:"application/zip"
-  });
-}
-
-/* =========================
-   helpers
-   ========================= */
-
-function concat(parts){
-  const len=parts.reduce((s,p)=>s+p.length,0);
-  const out=new Uint8Array(len);
-  let off=0;
-  for(const p of parts){
-    out.set(p,off);
-    off+=p.length;
-  }
-  return out;
-}
-
-function ascii(bytes,off,len){
-  let s="";
-  for(let i=0;i<len;i++) s+=String.fromCharCode(bytes[off+i]);
-  return s;
-}
-
-function writeAscii(bytes,off,s){
-  for(let i=0;i<s.length;i++) bytes[off+i]=s.charCodeAt(i);
-}
-
-function readU16BE(b,o){
-  return (b[o]<<8)|b[o+1];
-}
-function readU32BE(b,o){
-  return ((b[o]*0x1000000)+(b[o+1]<<16)+(b[o+2]<<8)+b[o+3])>>>0;
-}
-function readU32LE(b,o){
-  return (b[o]|(b[o+1]<<8)|(b[o+2]<<16)|(b[o+3]<<24))>>>0;
-}
-function writeU32LE(b,o,v){
-  b[o]=v&255;
-  b[o+1]=(v>>>8)&255;
-  b[o+2]=(v>>>16)&255;
-  b[o+3]=(v>>>24)&255;
-}
-
-})();
-</script>
-</body>
-</html><!doctype html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NovelAI 메타데이터 완전 제거</title>
-<style>
-:root{
-  color-scheme:dark;
-  --bg:#111217;--card:#1a1c23;--line:#30343f;--text:#f2f3f5;
-  --muted:#9da4b0;--accent:#8f7cff;--ok:#69d1a5;--warn:#f1c56d;
-}
-*{box-sizing:border-box}
-body{
-  margin:0;background:var(--bg);color:var(--text);
-  font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif
-}
-.wrap{max-width:860px;margin:44px auto;padding:0 20px}
-h1{font-size:25px;margin:0 0 8px}
-.desc{color:var(--muted);line-height:1.7;margin:0 0 22px}
-.card{
-  background:var(--card);border:1px solid var(--line);border-radius:16px;
-  padding:22px
-}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-button,.fakeBtn{
-  border:0;border-radius:10px;padding:11px 16px;font-size:14px;
-  font-weight:750;cursor:pointer
-}
-.primary{background:var(--accent);color:white}
-.secondary{background:#292c35;color:var(--text);border:1px solid #3b404c}
-button:disabled{opacity:.45;cursor:not-allowed}
-input[type=file]{display:none}
-.info{margin-top:15px;color:var(--muted);font-size:14px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}
-.stat{background:#14161c;border:1px solid var(--line);border-radius:12px;padding:13px}
-.stat span{font-size:12px;color:var(--muted)}
-.stat b{display:block;font-size:20px;margin-top:3px}
-.progress{
-  height:10px;margin-top:18px;background:#111318;border:1px solid #292d36;
-  border-radius:99px;overflow:hidden
-}
-.bar{height:100%;width:0;background:var(--accent);transition:width .12s}
-#status{margin-top:10px;color:var(--muted);font-size:13px}
-#log{
-  margin-top:14px;max-height:250px;overflow:auto;padding:12px;
-  background:#111318;border:1px solid var(--line);border-radius:10px;
-  white-space:pre-wrap;font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;
-  color:#c9cdd6
-}
-.note{
-  margin-top:14px;padding:12px 14px;border:1px solid #5b4b2d;
-  background:#231f17;border-radius:10px;color:#e7d5a7;font-size:12px;line-height:1.7
-}
-#downloadArea{display:none;flex-wrap:wrap;gap:10px;margin-top:16px}
-.download{
-  display:inline-block;text-decoration:none;background:var(--ok);color:#0c1712;
-  padding:11px 16px;border-radius:10px;font-weight:800
-}
-.dropzone{
-  margin-top:16px;padding:30px 18px;border:2px dashed #454b5a;border-radius:14px;
-  background:#14161c;text-align:center;cursor:pointer;user-select:none;
-  transition:border-color .15s,background .15s,transform .15s
-}
-.dropzone:hover,.dropzone:focus{border-color:var(--accent);outline:none}
-.dropzone.dragover{
-  border-color:var(--accent);background:#1c1930;transform:translateY(-1px)
-}
-.dropzone .icon{display:block;font-size:30px;margin-bottom:7px}
-.dropzone b{font-size:15px}
-.dropzone small{display:block;color:var(--muted);margin-top:6px;line-height:1.5}
-.options{
-  display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px;
-  padding:11px 13px;background:#14161c;border:1px solid var(--line);border-radius:10px
-}
-.toggle{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;cursor:pointer}
-.toggle input{accent-color:var(--accent);width:17px;height:17px}
-.nextName{color:var(--muted);font-size:12px}
-.metaPanel{
-  margin-top:14px;border:1px solid var(--line);border-radius:12px;overflow:hidden;
-  background:#14161c
-}
-.metaHead{
-  display:flex;justify-content:space-between;align-items:center;gap:10px;
-  padding:11px 13px;border-bottom:1px solid var(--line);font-size:13px
-}
-.metaHead b{font-size:13px}.metaSummary{color:var(--muted);font-size:12px}
-.metaList{max-height:260px;overflow:auto}
-.metaRow{
-  display:grid;grid-template-columns:minmax(120px,1fr) minmax(190px,1.25fr);
-  gap:12px;align-items:center;padding:10px 13px;border-top:1px solid #242832;font-size:12px
-}
-.metaRow:first-child{border-top:0}.metaName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dfe2e8}
-.metaResult{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.badge{display:inline-flex;align-items:center;padding:4px 7px;border-radius:999px;font-weight:800;font-size:11px}
-.badge.ok{background:#173127;color:#8fe4bd;border:1px solid #2b5b48}
-.badge.warn{background:#342a16;color:#f4cf7a;border:1px solid #68542b}
-.badge.hot{background:#371d28;color:#ff9ebb;border:1px solid #6e3448}
-.badge.dim{background:#222630;color:#aeb5c1;border:1px solid #3a404c}
-@media(max-width:600px){.stats{grid-template-columns:1fr}.wrap{margin-top:25px}.metaRow{grid-template-columns:1fr}.metaResult{justify-content:flex-start}}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <h1>NovelAI 메타데이터 완전 제거</h1>
-  <p class="desc">
-    폴더나 개별 이미지를 선택하면 일반 메타데이터뿐 아니라
-    PNG·WebP 알파 채널에 숨은 <b>NovelAI의 stealth 메타데이터</b>도 제거합니다.
-    폴더는 구조를 유지해 ZIP으로, 개별 이미지는 드래그&드롭할 수 있으며 처리 후 자동저장할 수 있습니다.
-  </p>
-
-  <div class="card">
-    <div class="row">
-      <label for="folderInput" class="fakeBtn primary">📁 폴더 선택</label>
-      <input id="folderInput" type="file" webkitdirectory multiple
-             accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
-      <label for="fileInput" class="fakeBtn primary">🖼 이미지 선택</label>
-      <input id="fileInput" type="file" multiple
-             accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
-      <button id="runBtn" class="secondary" disabled>완전 제거 실행</button>
-      <button id="inspectBtn" class="secondary" disabled>🔎 메타데이터 검사</button>
-      <button id="resetBtn" class="secondary" disabled>초기화</button>
-    </div>
-
-    <div id="dropZone" class="dropzone" role="button" tabindex="0" aria-label="이미지를 여기로 끌어다 놓기">
-      <span class="icon">⇩</span>
-      <b>이미지를 여기로 끌어다 놓으세요</b>
-      <small>PNG · JPG · JPEG · WebP / 클릭해서 이미지 선택도 가능</small>
-    </div>
-
-    <div class="options">
-      <label class="toggle">
-        <input id="autoSave" type="checkbox" checked>
-        자동 처리 + 저장
-      </label>
-      <span class="nextName" id="nextName">다음 자동저장 이름: img1</span>
-    </div>
-
-    <div class="info" id="folderInfo">아직 선택된 항목이 없습니다.</div>
-
-    <div class="metaPanel" id="metaPanel" style="display:none">
-      <div class="metaHead">
-        <b>🔎 메타데이터 검사 결과</b>
-        <span class="metaSummary" id="metaSummary">대기 중</span>
-      </div>
-      <div class="metaList" id="metaList"></div>
-    </div>
-
-    <div class="stats">
-      <div class="stat"><span>이미지</span><b id="countAll">0</b></div>
-      <div class="stat"><span>완료</span><b id="countDone">0</b></div>
-      <div class="stat"><span>오류</span><b id="countSkip">0</b></div>
-    </div>
-
-    <div class="progress"><div class="bar" id="bar"></div></div>
-    <div id="status">대기 중</div>
-
-    <div id="downloadArea"></div>
-
-    <div id="log">준비됨.</div>
-
-    <div class="note">
-      PNG는 브라우저에서 픽셀을 다시 읽어 NovelAI가 사용하는 알파값 254를 255로 정규화합니다.
-      RGB 색상은 유지하며 NAI stealth bitstream을 깨뜨립니다.
-      실제 투명 PNG에서 알파값 254를 의도적으로 사용한 픽셀은 255로 바뀔 수 있으므로,
-      이 도구는 주로 NovelAI 생성 이미지용으로 사용하세요.<br>
-      WebP도 알파 채널의 stealth를 제거합니다. 손실 WebP는 그림 부분을 다시 압축하지 않고,
-      무손실 WebP는 무손실로 다시 저장합니다. 브라우저가 무손실 WebP 저장을 지원하지 않으면 PNG로 저장합니다.
-      움직이는 WebP는 일반 메타데이터만 제거합니다.<br>
-      처리한 파일은 저장 전에 자동으로 다시 검사하며, 메타데이터가 남아 있으면 저장하지 않고 오류로 표시합니다.<br>
-      <b>자동 처리 + 저장</b>이 켜져 있으면 이미지를 선택하거나 드롭하는 즉시 메타데이터를 제거하고 자동 다운로드합니다.<br>
-      자동저장은 브라우저 다운로드 기능을 사용하므로, 처음 여러 장을 저장할 때
-      <b>여러 파일 자동 다운로드 허용</b> 메시지가 뜨면 허용해야 합니다.<br>
-      메타데이터 검사는 PNG의 tEXt/zTXt/iTXt/eXIf/tIME, JPEG의 EXIF/XMP/IPTC/Comment,
-      WebP의 EXIF/XMP와 PNG·WebP의 알파 채널(<b>stealth_pnginfo / stealth_pngcomp</b>),
-      RGB(<b>stealth_rgbinfo / stealth_rgbcomp</b>) 서명을 확인합니다.
-    </div>
-  </div>
-</div>
-
-<script>
-(() => {
-"use strict";
-
-const $ = id => document.getElementById(id);
-const folderInput = $("folderInput");
-const fileInput = $("fileInput");
-const runBtn = $("runBtn");
-const inspectBtn = $("inspectBtn");
-const resetBtn = $("resetBtn");
-const folderInfo = $("folderInfo");
-const countAll = $("countAll");
-const countDone = $("countDone");
-const countSkip = $("countSkip");
-const bar = $("bar");
-const status = $("status");
-const logEl = $("log");
-const downloadArea = $("downloadArea");
-const dropZone = $("dropZone");
-const autoSave = $("autoSave");
-const nextName = $("nextName");
-const metaPanel = $("metaPanel");
-const metaSummary = $("metaSummary");
-const metaList = $("metaList");
-
-const enc = new TextEncoder();
-let files = [];
-let mode = "folder";           // "folder" | "files"
-let downloadUrls = [];
-let fallbackAutoIndex = 1;
-let metadataScanToken = 0;
-let isProcessing = false;
-let autoRunTimer = null;
-const AUTO_INDEX_KEY = "naiMetadataCleanerAutoIndex";
-
-function log(s){
-  logEl.textContent += "\n" + s;
-  logEl.scrollTop = logEl.scrollHeight;
-}
-function getAutoIndex(){
-  try{
-    const n = parseInt(localStorage.getItem(AUTO_INDEX_KEY) || "1",10);
-    return Number.isFinite(n) && n > 0 ? n : 1;
-  }catch(_){
-    return fallbackAutoIndex;
-  }
-}
-function setAutoIndex(n){
-  fallbackAutoIndex = n;
-  try{ localStorage.setItem(AUTO_INDEX_KEY,String(n)); }catch(_){}
-}
-function updateNextName(){
-  nextName.textContent = `다음 자동저장 이름: img${getAutoIndex()}`;
-}
-function takeAutoName(ext){
-  const n = getAutoIndex();
-  setAutoIndex(n+1);
-  updateNextName();
-  return `img${n}.${ext}`;
-}
-function sleep(ms){
-  return new Promise(r=>setTimeout(r,ms));
-}
-function extOf(name){
-  const m = name.toLowerCase().match(/\.([^.]+)$/);
-  return m ? m[1] : "";
-}
-function supported(f){
-  return ["png","jpg","jpeg","webp"].includes(extOf(f.name));
-}
-function mimeOf(ext){
-  return ext==="png" ? "image/png"
-    : (ext==="jpg"||ext==="jpeg") ? "image/jpeg"
-    : ext==="webp" ? "image/webp"
-    : "application/octet-stream";
-}
-function revoke(){
-  for(const u of downloadUrls) URL.revokeObjectURL(u);
-  downloadUrls = [];
-  downloadArea.innerHTML = "";
-  downloadArea.style.display = "none";
-}
-function addDownload(name, blob){
-  const url = URL.createObjectURL(blob);
-  downloadUrls.push(url);
-  const a = document.createElement("a");
-  a.className = "download";
-  a.href = url;
-  a.download = name;
-  a.textContent = `⬇ ${name}`;
-  downloadArea.appendChild(a);
-  downloadArea.style.display = "flex";
-  return a;
-}
-function triggerDownload(a){
-  a.click();
-}
-function escapeHtml(s){
-  return String(s).replace(/[&<>"']/g,c=>(
-    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
-  ));
-}
-
-function badge(text, kind){
-  return `<span class="badge ${kind}">${escapeHtml(text)}</span>`;
-}
-
-function renderMetaRow(fileName, result){
-  let badges=[];
-  if(result.error){
-    badges.push(badge("판별 불가", "dim"));
-  }else{
-    if(result.stealth){
-      badges.push(badge(`숨은 stealth 있음 · ${result.stealth}`, "hot"));
-    }
-    if(result.normal.length){
-      badges.push(badge(`일반 메타 있음 · ${result.normal.join(", ")}`, "warn"));
-    }
-    if(!result.stealth && !result.normal.length){
-      badges.push(badge("메타데이터 없음", "ok"));
-    }
-  }
-  return `<div class="metaRow"><div class="metaName" title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</div><div class="metaResult">${badges.join("")}</div></div>`;
-}
-
-async function inspectSelectedFiles(){
-  const token=++metadataScanToken;
-  if(!files.length){
-    metaPanel.style.display="none";
-    inspectBtn.disabled=true;
-    return;
-  }
-
-  inspectBtn.disabled=true;
-  metaPanel.style.display="block";
-  metaList.innerHTML="";
-  metaSummary.textContent=`검사 중 0/${files.length}`;
-
-  let hasMeta=0, clean=0, errors=0;
-
-  for(let i=0;i<files.length;i++){
-    if(token!==metadataScanToken) return;
-    const file=files[i];
-    let result;
-    try{
-      result=await inspectMetadata(file);
-      if(result.stealth || result.normal.length) hasMeta++;
-      else clean++;
-    }catch(e){
-      result={stealth:null,normal:[],error:e?.message || String(e)};
-      errors++;
-    }
-
-    metaList.insertAdjacentHTML("beforeend",renderMetaRow(file.name,result));
-    metaSummary.textContent=`검사 중 ${i+1}/${files.length}`;
-    await sleep(0);
-  }
-
-  if(token!==metadataScanToken) return;
-  const parts=[];
-  if(hasMeta) parts.push(`메타 있음 ${hasMeta}`);
-  if(clean) parts.push(`없음 ${clean}`);
-  if(errors) parts.push(`판별 불가 ${errors}`);
-  metaSummary.textContent=parts.join(" · ") || "검사 완료";
-  inspectBtn.disabled=false;
-}
-
-async function inspectMetadata(file){
-  const ext=extOf(file.name);
-  const bytes=new Uint8Array(await file.arrayBuffer());
-  let normal=[];
-  let stealth=null;
-
-  if(ext==="png"){
-    normal=inspectPngMetadata(bytes);
-    stealth=await detectStealth(file);
-  }else if(ext==="jpg" || ext==="jpeg"){
-    normal=inspectJpegMetadata(bytes);
-  }else if(ext==="webp"){
-    normal=inspectWebpMetadata(bytes);
-    stealth=await detectStealth(file);
-  }
-
-  return {normal:[...new Set(normal)],stealth,error:null};
-}
-
-function inspectPngMetadata(bytes){
-  const sig=[137,80,78,71,13,10,26,10];
-  if(bytes.length<8 || !sig.every((v,i)=>bytes[i]===v)) throw new Error("올바른 PNG가 아님");
-
-  const found=[];
-  let off=8;
-  while(off+12<=bytes.length){
-    const len=readU32BE(bytes,off);
-    const end=off+12+len;
-    if(end>bytes.length) throw new Error("손상된 PNG");
-    const type=ascii(bytes,off+4,4);
-
-    if(type==="tEXt" || type==="zTXt" || type==="iTXt"){
-      const dataStart=off+8;
-      const dataEnd=dataStart+len;
-      let z=dataStart;
-      while(z<dataEnd && bytes[z]!==0) z++;
-      let key="";
-      for(let j=dataStart;j<z;j++) key+=String.fromCharCode(bytes[j]);
-      found.push(key ? `${type}:${key}` : type);
-    }else if(type==="eXIf"){
-      found.push("EXIF");
-    }else if(type==="tIME"){
-      found.push("tIME");
-    }
-
-    off=end;
-    if(type==="IEND") break;
-  }
-  return found;
-}
-
-function inspectJpegMetadata(bytes){
-  if(bytes.length<4 || bytes[0]!==0xFF || bytes[1]!==0xD8) throw new Error("올바른 JPEG가 아님");
-  const found=[];
-  let off=2;
-
-  while(off<bytes.length){
-    if(bytes[off]!==0xFF) break;
-    while(off<bytes.length && bytes[off]===0xFF) off++;
-    if(off>=bytes.length) break;
-    const marker=bytes[off++];
-    if(marker===0xDA || marker===0xD9) break;
-    if((marker>=0xD0 && marker<=0xD7) || marker===0x01) continue;
-    if(off+2>bytes.length) break;
-    const segLen=readU16BE(bytes,off);
-    const dataStart=off+2;
-    const segEnd=off+segLen;
-    if(segLen<2 || segEnd>bytes.length) break;
-
-    if(marker===0xE1){
-      const head=ascii(bytes,dataStart,Math.min(29,segEnd-dataStart));
-      if(head.startsWith("Exif\0\0")) found.push("EXIF");
-      else if(head.includes("http://ns.adobe.com/xap/1.0/")) found.push("XMP");
-      else found.push("APP1");
-    }else if(marker===0xED){
-      found.push("IPTC/APP13");
-    }else if(marker===0xFE){
-      found.push("Comment");
-    }
-    off=segEnd;
-  }
-  return found;
-}
-
-function inspectWebpMetadata(bytes){
-  if(bytes.length<12 || ascii(bytes,0,4)!=="RIFF" || ascii(bytes,8,4)!=="WEBP") throw new Error("올바른 WebP가 아님");
-  const found=[];
-  let off=12;
-  while(off+8<=bytes.length){
-    const id=ascii(bytes,off,4);
-    const size=readU32LE(bytes,off+4);
-    const end=off+8+size+(size&1);
-    if(end>bytes.length) break;
-    if(id==="EXIF") found.push("EXIF");
-    if(id==="XMP ") found.push("XMP");
-    off=end;
-  }
-  return found;
-}
-
-async function detectStealth(file){
-  const {d,w,h}=await readPixels(file);
-  return readAlphaSignature(d,w,h) || readRgbSignature(d,w,h);
-}
-
-// 이미지를 캔버스에 그려 픽셀을 읽는다. (PNG / WebP 공용)
-async function readPixels(file){
-  const objectUrl=URL.createObjectURL(file);
-  try{
-    const img=await loadImage(objectUrl);
-    const w=img.naturalWidth || img.width;
-    const h=img.naturalHeight || img.height;
-    if(!w || !h) throw new Error("이미지 크기 판독 실패");
-
-    const canvas=document.createElement("canvas");
-    canvas.width=w;
-    canvas.height=h;
-    const ctx=canvas.getContext("2d",{alpha:true,willReadFrequently:true,colorSpace:"srgb"});
-    if(!ctx) throw new Error("Canvas 생성 실패");
-
-    ctx.clearRect(0,0,w,h);
-    ctx.drawImage(img,0,0);
-    const imageData=ctx.getImageData(0,0,w,h);
-    return {canvas,ctx,imageData,d:imageData.data,w,h};
-  }finally{
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-// 공식 NovelAI 리더와 동일하게 x -> y 순서로 LSB를 읽어 서명을 확인한다.
-function readSignature(d,w,h,channels,names){
-  const needBits=names[0].length*8;
-  if(w*h*channels.length<needBits) return null;
-
-  let sig="", v=0, n=0;
-  for(let x=0;x<w;x++){
-    for(let y=0;y<h;y++){
-      for(const c of channels){
-        v=(v<<1)|(d[(y*w+x)*4+c]&1);
-        n++;
-        if(n%8===0){ sig+=String.fromCharCode(v); v=0; }
-        if(n===needBits) return names.includes(sig) ? sig : null;
-      }
-    }
-  }
-  return null;
-}
-function readAlphaSignature(d,w,h){
-  return readSignature(d,w,h,[3],["stealth_pngcomp","stealth_pnginfo"]);
-}
-function readRgbSignature(d,w,h){
-  return readSignature(d,w,h,[0,1,2],["stealth_rgbcomp","stealth_rgbinfo"]);
-}
-
-// 픽셀에 숨은 데이터를 지운다.
-function scrubPixels(d,w,h){
-  const alphaSig=readAlphaSignature(d,w,h);
-  const rgbSig=readRgbSignature(d,w,h);
-
-  for(let i=0;i<d.length;i+=4){
-    const a=d[i+3];
-
-    // NovelAI 공식 writer는 0 bit => 254, 1 bit => 255 로 기록한다.
-    if(a===254) d[i+3]=255;
-    // 서명이 있는 투명 이미지는 나머지 알파값의 최하위 비트도 통일한다.
-    else if(alphaSig && a<254) d[i+3]=a<=1 ? 0 : (a|1);
-
-    // RGB 방식 서명이 있을 때만 색상 최하위 비트를 지운다. (최대 1/255 차이)
-    if(rgbSig){
-      d[i]&=254;
-      d[i+1]&=254;
-      d[i+2]&=254;
-    }
-  }
-}
-
-function applySelection(fileList, selMode){
-  if(isProcessing){
-    log("처리 중에는 새 이미지를 넣을 수 없습니다. 현재 저장이 끝난 뒤 다시 넣어주세요.");
-    return;
-  }
-
-  revoke();
-  files = Array.from(fileList || []).filter(supported);
-  mode = selMode;
-
-  if(selMode==="folder"){
-    const root = files[0]?.webkitRelativePath?.split("/")[0] || "선택 폴더";
-    folderInfo.innerHTML = files.length
-      ? `📁 <b>${escapeHtml(root)}</b> · ${files.length}개`
-      : "지원되는 이미지가 없습니다.";
-    logEl.textContent = files.length
-      ? `선택됨: ${root}\nPNG/WebP: 일반 메타 + 숨은 stealth 제거\nJPG: 일반 메타 제거`
-      : "준비됨.";
-  }else{
-    folderInfo.innerHTML = files.length
-      ? `🖼 이미지 <b>${files.length}</b>개 선택됨`
-      : "지원되는 이미지가 없습니다.";
-    logEl.textContent = files.length
-      ? `이미지 ${files.length}개 선택\nPNG/WebP: 일반 메타 + 숨은 stealth 제거\nJPG: 일반 메타 제거`
-      : "준비됨.";
-  }
-
-  countAll.textContent = files.length;
-  countDone.textContent = "0";
-  countSkip.textContent = "0";
-  bar.style.width = "0%";
-  status.textContent = files.length ? "처리 준비 완료" : "대기 중";
-  runBtn.textContent = selMode==="folder" ? "완전 제거 + ZIP 만들기" : "완전 제거 + 자동저장";
-  runBtn.disabled = !files.length;
-  inspectBtn.disabled = !files.length;
-  resetBtn.disabled = false;
-  if(files.length){
-    inspectSelectedFiles();
-
-    // 자동저장이 켜져 있으면 선택/드롭 직후 별도 버튼 없이 바로 처리합니다.
-    if(autoSave.checked){
-      if(autoRunTimer) clearTimeout(autoRunTimer);
-      autoRunTimer=setTimeout(()=>{
-        autoRunTimer=null;
-        if(files.length && autoSave.checked && !isProcessing){
-          runBtn.click();
-        }
-      },80);
-    }
-  }else{
-    metaPanel.style.display="none";
-  }
-}
-
-folderInput.addEventListener("change",()=>applySelection(folderInput.files,"folder"));
-fileInput.addEventListener("change",()=>applySelection(fileInput.files,"files"));
-inspectBtn.addEventListener("click",inspectSelectedFiles);
-
-// 드래그 & 드롭: 파일을 놓으면 개별 이미지 모드로 선택합니다.
-["dragenter","dragover"].forEach(type=>{
-  dropZone.addEventListener(type,e=>{
-    e.preventDefault();
-    e.stopPropagation();
-    dropZone.classList.add("dragover");
-  });
-});
-["dragleave","drop"].forEach(type=>{
-  dropZone.addEventListener(type,e=>{
-    e.preventDefault();
-    e.stopPropagation();
-    dropZone.classList.remove("dragover");
-  });
-});
-dropZone.addEventListener("drop",e=>{
-  const dropped = Array.from(e.dataTransfer?.files || []).filter(supported);
-  applySelection(dropped,"files");
-});
-dropZone.addEventListener("click",()=>fileInput.click());
-dropZone.addEventListener("keydown",e=>{
-  if(e.key==="Enter" || e.key===" "){
-    e.preventDefault();
-    fileInput.click();
-  }
-});
-
-autoSave.addEventListener("change",()=>{
-  log(autoSave.checked ? "자동저장 켜짐 — 이미지를 넣으면 바로 처리·저장됩니다." : "자동저장 꺼짐 — 실행 버튼을 눌러야 처리됩니다.");
-
-  // 이미 파일을 골라둔 상태에서 자동저장을 켜도 바로 처리합니다.
-  if(autoSave.checked && files.length && !isProcessing){
-    if(autoRunTimer) clearTimeout(autoRunTimer);
-    autoRunTimer=setTimeout(()=>{
-      autoRunTimer=null;
-      if(files.length && autoSave.checked && !isProcessing) runBtn.click();
-    },80);
-  }
-});
-updateNextName();
-
-resetBtn.addEventListener("click",()=>{
-  if(autoRunTimer){ clearTimeout(autoRunTimer); autoRunTimer=null; }
-  revoke();
-  files=[];
-  mode="folder";
-  folderInput.value="";
-  fileInput.value="";
-  folderInfo.textContent="아직 선택된 항목이 없습니다.";
-  countAll.textContent="0";
-  countDone.textContent="0";
-  countSkip.textContent="0";
-  bar.style.width="0%";
-  status.textContent="대기 중";
-  logEl.textContent="준비됨.";
-  metadataScanToken++;
-  metaPanel.style.display="none";
-  metaList.innerHTML="";
-  metaSummary.textContent="대기 중";
-  runBtn.textContent="완전 제거 실행";
-  runBtn.disabled=true;
-  inspectBtn.disabled=true;
-  resetBtn.disabled=true;
-});
-
-runBtn.addEventListener("click", async ()=>{
-  if(!files.length || isProcessing) return;
-  isProcessing=true;
-  if(autoRunTimer){ clearTimeout(autoRunTimer); autoRunTimer=null; }
-
-  revoke();
-  runBtn.disabled=true;
-  inspectBtn.disabled=true;
-  resetBtn.disabled=true;
-  folderInput.disabled=true;
-  fileInput.disabled=true;
-
-  const entries=[];
-  let done=0, skip=0;
-
-  for(let i=0;i<files.length;i++){
-    const file=files[i];
-    const path=file.webkitRelativePath || file.name;
-
-    status.textContent=`처리 중 ${i+1}/${files.length} · ${file.name}`;
-    bar.style.width=`${Math.round(i/files.length*80)}%`;
-
-    try{
-      let output;
-      let outPath=path;
-      let note="";
-      const ext=extOf(file.name);
-
-      if(ext==="png"){
-        output = await cleanNovelAIPng(file);
-      }else{
-        const bytes=new Uint8Array(await file.arrayBuffer());
-        if(ext==="jpg" || ext==="jpeg") output=stripJpeg(bytes);
-        else if(ext==="webp"){
-          const r=await cleanWebp(file,bytes);
-          output=r.data;
-          note=r.note;
-          if(r.ext==="png") outPath=path+".png";
-        }
       }
 
       // 저장 전에 결과물을 다시 검사한다.
